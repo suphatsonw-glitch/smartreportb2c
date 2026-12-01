@@ -509,8 +509,131 @@ window.APP_CONFIG = {
     { grp: 'รับเข้า · ตีคืน · สั่ง', id: 'order', ic: '🛒', t: 'สั่งสินค้า', d: 'รายการ / สรุปตามรหัส', run: (o) => rEnt('order', o) },
     { grp: 'อื่น ๆ', id: 'sap', ic: '📋', t: 'ความเคลื่อนไหว SAP', d: 'Transfer / GR / DO / GI / CN / ปรับยอด ตามช่วงวันที่', run: rSap },
     { grp: 'อื่น ๆ', id: 'expiry', ic: '📅', t: 'ทะเบียนวันหมดอายุ', d: 'ของใกล้หมด / หมดแล้ว (ไม่ขึ้นกับช่วงวันที่)', run: rExpiry },
-    { grp: 'อื่น ๆ', id: 'issues', ic: '📌', t: 'ทะเบียนปัญหา', d: 'เคสผิดพลาดระหว่างแผนก · แผนกที่รับผิดชอบ · สถานะ', run: rIssues }
+    { grp: 'อื่น ๆ', id: 'issues', ic: '📌', t: 'ทะเบียนปัญหา', d: 'เคสผิดพลาดระหว่างแผนก · แผนกที่รับผิดชอบ · สถานะ', run: rIssues },
+    { grp: 'ขาย · ราคา · ลูกค้า', id: 'pos', ic: '🧾', t: 'ยอดขายหน้าร้าน (POS)', d: 'สรุปรายวัน / รายบิล / สินค้าขายดี / ผู้ขาย / บิลยกเลิก', run: rPos },
+    { grp: 'ขาย · ราคา · ลูกค้า', id: 'recon', ic: '🧮', t: 'กระทบยอดมาร์เก็ตเพลส', d: 'Shopee / Lazada / TikTok · ยอดไม่ตรง · สรุปตามช่องทาง', run: rRecon },
+    { grp: 'ขาย · ราคา · ลูกค้า', id: 'price', ic: '💹', t: 'ราคาประจำเดือน', d: 'ราคาเดือนฐานที่บันทึกจากแอปคำนวณราคา (ไม่ขึ้นกับช่วงวันที่)', run: rPrice },
+    { grp: 'ขาย · ราคา · ลูกค้า', id: 'customer', ic: '🪪', t: 'ลูกค้าใหม่', d: 'ลูกค้าที่เปิดหัวใหม่ในช่วงวันที่', run: rCustomer },
+    { grp: 'สำนักงาน', id: 'pr', ic: '🖇️', t: 'ใบขอซื้ออุปกรณ์ (PR)', d: 'สรุปรายใบ / รายการสินค้า / รวมจำนวนตามรายการ', run: rPr }
   ]
+  /* ---------- รายงานแอปที่เพิ่มทีหลัง: POS · ใบขอซื้อ · กระทบยอด · ราคาประจำเดือน · ลูกค้าใหม่ ---------- */
+  const baht = (n) => (n == null || n === '' || isNaN(n) ? '' : Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))
+  const sum = (L, f) => L.reduce((a, x) => a + (Number(f(x)) || 0), 0)
+  // 🧾 ยอดขายหน้าร้าน (POS)
+  async function rPos() {
+    const d = await api('posList', { from: ST.from, to: ST.to })
+    const all = (d.bills || []).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))
+    if (!all.length) throw new Error('ไม่มีบิลขายหน้าร้านในช่วงนี้')
+    const ok = all.filter((b) => b.status !== 'ยกเลิก'), vo = all.filter((b) => b.status === 'ยกเลิก')
+    const meta = () => metaBase().concat([['บิล', ok.length + ' บิล' + (vo.length ? ' · ยกเลิก ' + vo.length : '')], ['ยอดสุทธิ', baht(sum(ok, (b) => b.total)) + ' บาท']])
+    return {
+      name: 'ยอดขายหน้าร้าน (POS)', options: [['day', 'สรุปรายวัน'], ['bill', 'รายบิล'], ['item', 'สรุปตามสินค้า (ขายดี)'], ['user', 'สรุปตามผู้ขาย'], ['void', 'บิลที่ยกเลิก']],
+      build: (m) => {
+        if (m === 'day') {
+          const days = Array.from(new Set(all.map((b) => b.date)))
+          const rows = days.map((k) => { const L = ok.filter((b) => b.date === k), V = vo.filter((b) => b.date === k)
+            return { cells: [dTH(k), L.length, baht(sum(L, (b) => b.sub)), baht(sum(L, (b) => b.disc)), baht(sum(L, (b) => b.total)), V.length || ''] } })
+          rows.push({ hl: true, cells: ['รวม', ok.length, baht(sum(ok, (b) => b.sub)), baht(sum(ok, (b) => b.disc)), baht(sum(ok, (b) => b.total)), vo.length || ''] })
+          return common({ kicker: 'POS · DAILY SALES', title: 'สรุปยอดขายหน้าร้านรายวัน', sub: 'สาขา' + BR().name + ' · ' + dTH(ST.from) + ' – ' + dTH(ST.to), meta: meta(),
+            cols: [{ h: 'วันที่', w: '18%' }, { h: 'จำนวนบิล', cls: 'n' }, { h: 'ยอดก่อนลด', cls: 'n' }, { h: 'ส่วนลดพนักงาน', cls: 'n' }, { h: 'ยอดโอนสุทธิ', cls: 'n' }, { h: 'บิลยกเลิก', cls: 'n' }], rows, noteBox: 'หมายเหตุ:', sign: sign3 })
+        }
+        if (m === 'item') {
+          const g = {}; ok.forEach((b) => b.items.forEach((x) => { const y = g[x.code + '|' + x.pack] || (g[x.code + '|' + x.pack] = { code: x.code, name: x.name, pack: x.pack, q: 0, amt: 0, n: 0 }); y.q += x.qty; y.amt += x.qty * x.price; y.n++ }))
+          const L = Object.values(g).sort((a, b) => b.amt - a.amt)
+          return common({ kicker: 'POS · BY ITEM', title: 'สรุปยอดขายตามสินค้า', sub: 'สาขา' + BR().name + ' · เรียงจากยอดขายมากไปน้อย', meta: meta(),
+            cols: [{ h: 'ลำดับ', cls: 'c', w: '6%' }, { h: 'รหัสสินค้า', cls: 'code', w: '11%' }, { h: 'ชื่อสินค้า' }, { h: 'หน่วย', w: '11%' }, { h: 'จำนวน', cls: 'n', w: '8%' }, { h: 'จำนวนบิล', cls: 'n', w: '8%' }, { h: 'ยอดขาย (บาท)', cls: 'n', w: '12%' }],
+            rows: L.map((x, i) => ({ cells: [i + 1, x.code, x.name, x.pack, fmt(x.q), x.n, baht(x.amt)] })).concat([{ hl: true, cells: ['', '', 'รวม', '', '', '', baht(sum(L, (x) => x.amt))] }]), sign: sign3 })
+        }
+        if (m === 'user') {
+          const g = {}; ok.forEach((b) => { const y = g[b.user || '-'] || (g[b.user || '-'] = { n: 0, t: 0, d: 0 }); y.n++; y.t += b.total; y.d += b.disc })
+          return common({ kicker: 'POS · BY CASHIER', title: 'สรุปยอดขายตามผู้ขาย', sub: 'สาขา' + BR().name, meta: meta(),
+            cols: [{ h: 'ผู้ขาย' }, { h: 'จำนวนบิล', cls: 'n' }, { h: 'ส่วนลดพนักงาน', cls: 'n' }, { h: 'ยอดโอนสุทธิ', cls: 'n' }],
+            rows: Object.keys(g).sort((a, b) => g[b].t - g[a].t).map((k) => ({ cells: [k, g[k].n, baht(g[k].d), baht(g[k].t)] })), sign: sign3 })
+        }
+        const L = m === 'void' ? vo : all, out = []; let day = ''
+        L.forEach((b) => {
+          if (b.date !== day) { day = b.date; out.push({ sec: '📅 ' + dTH(day) + ' · ' + L.filter((x) => x.date === day).length + ' บิล' }) }
+          out.push({ hl: b.status === 'ยกเลิก', cells: [b.no, b.time, b.user, b.items.map((x) => x.name + ' ×' + fmt(x.qty)).join(', '), baht(b.sub), baht(b.disc), baht(b.total), b.status + (b.note ? ' · ' + b.note : '')] })
+        })
+        return common({ kicker: m === 'void' ? 'POS · VOIDED' : 'POS · BILLS', title: m === 'void' ? 'บิลที่ยกเลิก' : 'รายการบิลขายหน้าร้าน', sub: 'สาขา' + BR().name + ' · ' + dTH(ST.from) + ' – ' + dTH(ST.to), meta: meta(),
+          cols: [{ h: 'เลขที่บิล', cls: 'code', w: '12%' }, { h: 'เวลา', cls: 'c', w: '7%' }, { h: 'ผู้ขาย', w: '10%' }, { h: 'รายการ' }, { h: 'ก่อนลด', cls: 'n', w: '9%' }, { h: 'ส่วนลด', cls: 'n', w: '8%' }, { h: 'สุทธิ', cls: 'n', w: '9%' }, { h: 'สถานะ', w: '14%' }],
+          rows: out, empty: 'ไม่มีบิล', noteBox: 'หมายเหตุ:', sign: sign3 })
+      }
+    }
+  }
+  // 🖇️ ใบขอซื้ออุปกรณ์ (PR)
+  async function rPr() {
+    const d = await api('officeListPR', { from: ST.from, to: ST.to })
+    const L = (d.prs || []).filter((x) => !x.date || (x.date >= ST.from && x.date <= ST.to)).sort((a, b) => (a.date + a.savedAt).localeCompare(b.date + b.savedAt))
+    if (!L.length) throw new Error('ไม่มีใบขอซื้อในช่วงนี้')
+    return {
+      name: 'ใบขอซื้ออุปกรณ์สำนักงาน (PR)', options: [['list', 'สรุปรายใบ'], ['items', 'รายการสินค้าทุกใบ'], ['sum', 'รวมจำนวนตามรายการ']],
+      build: (m) => {
+        const meta = metaBase().concat([['จำนวน', L.length + ' ใบ']])
+        if (m === 'list') return common({ kicker: 'PURCHASE REQUEST', title: 'สรุปใบขอซื้อ (PR)', sub: 'สาขา' + BR().name + ' · ' + dTH(ST.from) + ' – ' + dTH(ST.to), meta,
+          cols: [{ h: 'เลขที่', cls: 'code', w: '12%' }, { h: 'วันที่', w: '11%' }, { h: 'ต้องการ', w: '11%' }, { h: 'ผู้ขอซื้อ', w: '12%' }, { h: 'แผนก', w: '10%' }, { h: 'ประเภท', w: '9%' }, { h: 'วัตถุประสงค์' }, { h: 'รายการ', cls: 'n', w: '7%' }],
+          rows: L.map((x) => ({ cells: [x.no, dTH(x.date), dTH(x.need), x.requester, x.dept, x.type, x.purpose, x.items.length] })), sign: ['ผู้ขอซื้อ', 'ผู้ตรวจสอบ', 'ผู้อนุมัติ'] })
+        if (m === 'sum') {
+          const g = {}; L.forEach((x) => x.items.forEach((i) => { const k = (i.code || i.name) + '|' + i.unit; const y = g[k] || (g[k] = { code: i.code, name: i.name, unit: i.unit, q: 0, n: 0 }); y.q += i.qty; y.n++ }))
+          return common({ kicker: 'PURCHASE REQUEST · TOTAL', title: 'รวมจำนวนที่ขอซื้อตามรายการ', sub: 'สาขา' + BR().name, meta,
+            cols: [{ h: 'ลำดับ', cls: 'c', w: '6%' }, { h: 'รหัส', cls: 'code', w: '12%' }, { h: 'รายการ' }, { h: 'จำนวนรวม', cls: 'n', w: '10%' }, { h: 'หน่วย', w: '10%' }, { h: 'จำนวนใบ', cls: 'n', w: '9%' }],
+            rows: Object.values(g).sort((a, b) => b.q - a.q).map((y, i) => ({ cells: [i + 1, y.code, y.name, fmt(y.q), y.unit, y.n] })), sign: sign3 })
+        }
+        const out = []; L.forEach((x) => { out.push({ sec: '🧾 ' + x.no + ' · ' + dTH(x.date) + ' · ' + x.requester + (x.dept ? ' (' + x.dept + ')' : '') + (x.purpose ? ' · ' + x.purpose : '') }); x.items.forEach((i) => out.push({ cells: [i.seq, i.code, i.name, fmt(i.qty), i.unit, i.note + (i.files && i.files.length ? ' · 📎' + i.files.length : '')] })) })
+        return common({ kicker: 'PURCHASE REQUEST · ITEMS', title: 'รายการสินค้าในใบขอซื้อ', sub: 'สาขา' + BR().name + ' · ' + dTH(ST.from) + ' – ' + dTH(ST.to), meta,
+          cols: [{ h: 'ลำดับ', cls: 'c', w: '6%' }, { h: 'รหัส', cls: 'code', w: '12%' }, { h: 'รายการ' }, { h: 'จำนวน', cls: 'n', w: '9%' }, { h: 'หน่วย', w: '9%' }, { h: 'หมายเหตุ', w: '22%' }], rows: out, sign: ['ผู้ขอซื้อ', 'ผู้ตรวจสอบ', 'ผู้อนุมัติ'] })
+      }
+    }
+  }
+  // 🧮 กระทบยอดมาร์เก็ตเพลส
+  async function rRecon() {
+    const d = await api('reconList', { from: ST.from, to: ST.to })
+    const all = (d.rows || []).sort((a, b) => (a.from + a.channel).localeCompare(b.from + b.channel))
+    if (!all.length) throw new Error('ไม่มีผลกระทบยอดในช่วงนี้ (บันทึกจากแอปกระทบยอด)')
+    return {
+      name: 'กระทบยอดมาร์เก็ตเพลส', options: [['all', 'ทุกรอบ'], ['bad', 'เฉพาะรอบที่ยอดไม่ตรง'], ['ch', 'สรุปตามช่องทาง']],
+      build: (m) => {
+        const meta = [['ช่วงขาย', dTH(ST.from) + ' – ' + dTH(ST.to)], ['จำนวน', all.length + ' รอบ'], ['ผู้พิมพ์', SESSION.user]]
+        if (m === 'ch') {
+          const g = {}; all.forEach((r) => { const y = g[r.channel] || (g[r.channel] = { n: 0, sap: 0, net: 0, ded: 0, v: 0, bad: 0 }); y.n++; y.sap += r.sap; y.net += r.net; y.ded += r.fee + r.ship + r.miss + r.claim + r.oth; y.v += r.v; if (Math.abs(r.v) >= 0.005) y.bad++ })
+          return common({ kicker: 'MARKETPLACE · BY CHANNEL', title: 'สรุปกระทบยอดตามช่องทาง', sub: 'ทุกสาขา (ข้อมูลกลาง)', meta,
+            cols: [{ h: 'ช่องทาง' }, { h: 'รอบ', cls: 'n' }, { h: 'ยอดขาย SAP', cls: 'n' }, { h: 'เงินโอนสุทธิ', cls: 'n' }, { h: 'รายการหัก', cls: 'n' }, { h: 'ส่วนต่างรวม', cls: 'n' }, { h: 'รอบที่ไม่ตรง', cls: 'n' }],
+            rows: Object.keys(g).map((k) => ({ hl: g[k].bad > 0, cells: [k, g[k].n, baht(g[k].sap), baht(g[k].net), baht(g[k].ded), baht(g[k].v), g[k].bad || ''] })), sign: sign3 })
+        }
+        const L = m === 'bad' ? all.filter((r) => Math.abs(r.v) >= 0.005) : all
+        return common({ kicker: 'MARKETPLACE SETTLEMENT', title: m === 'bad' ? 'รอบกระทบยอดที่ยอดไม่ตรง' : 'ผลกระทบยอดมาร์เก็ตเพลส', sub: 'ทุกสาขา (ข้อมูลกลาง) · ช่วงขายทับกับ ' + dTH(ST.from) + ' – ' + dTH(ST.to), meta,
+          cols: [{ h: 'เลขที่', cls: 'code', w: '11%' }, { h: 'ช่องทาง', w: '9%' }, { h: 'ช่วงขาย', w: '16%' }, { h: 'ยอดขาย SAP', cls: 'n' }, { h: 'เงินโอนสุทธิ', cls: 'n' }, { h: 'ค่าธรรมเนียม+ส่ง', cls: 'n' }, { h: 'ขาดส่ง/เคลม/อื่น', cls: 'n' }, { h: 'ส่วนต่าง', cls: 'n' }, { h: 'สถานะ', w: '15%' }, { h: 'ผู้จัดทำ', w: '9%' }],
+          rows: L.map((r) => ({ hl: Math.abs(r.v) >= 0.005, cells: [r.id, r.channel, dTH(r.from) + (r.to && r.to !== r.from ? ' – ' + dTH(r.to) : ''), baht(r.sap), baht(r.net), baht(r.fee + r.ship), baht(r.miss + r.claim + r.oth), baht(r.v), r.status, r.by] })),
+          empty: 'ไม่มีรอบที่ยอดไม่ตรง', noteBox: 'หมายเหตุ:', sign: sign3 })
+      }
+    }
+  }
+  // 💹 ราคาประจำเดือน (บันทึกจากแอปคำนวณราคารายเดือน)
+  async function rPrice() {
+    const [d] = await Promise.all([api('priceAdjGet', {}), products()])
+    const codes = Object.keys(d.base || {}).sort()
+    if (!codes.length) throw new Error('ยังไม่มีราคาเดือนฐาน — บันทึกจากแอปคำนวณราคารายเดือน (ปุ่ม บันทึกเป็นราคาเดือนฐาน)')
+    const PF = [['cs', 'Cash'], ['qc', 'Q-Commerce (Grab/LINE MAN)'], ['lo', 'Line OA'], ['em', 'E-Marketplace']]
+    return {
+      name: 'ราคาประจำเดือน', options: [['all', 'ราคาแพ็คทุกช่องทาง']],
+      build: () => common({ kicker: 'MONTHLY PRICE', title: 'ราคาขายประจำเดือน' + (d.month ? ' ' + d.month : ''), sub: 'ราคาเดือนฐานในชีตกลาง · บันทึกเมื่อ ' + (d.at || '-'), meta: [['รอบราคา', d.month || '-'], ['บันทึกเมื่อ', d.at || '-'], ['จำนวน', codes.length + ' รายการ'], ['ผู้พิมพ์', SESSION.user]],
+        cols: [{ h: 'ลำดับ', cls: 'c', w: '6%' }, { h: 'รหัสสินค้า', cls: 'code', w: '11%' }, { h: 'ชื่อสินค้า' }, { h: 'ต้นทุน/แพ็ค', cls: 'n', w: '9%' }].concat(PF.map((p) => ({ h: p[1], cls: 'n', w: '10%' }))),
+        rows: codes.map((c, i) => { const x = d.base[c]; return { cells: [i + 1, c, nm(c), baht(x.cost)].concat(PF.map((p) => fmt((x.prices || {})[p[0]]))) } }), sign: ['ผู้จัดทำ', 'ผู้ตรวจสอบ', 'ผู้อนุมัติ'] })
+    }
+  }
+  // 🪪 ลูกค้าใหม่ (เปิดหัวลูกค้า)
+  async function rCustomer() {
+    const d = await api('customerList', {})
+    const all = (d.items || []).filter((x) => { const t = String(x.at).slice(0, 10); return !/^\d{4}-\d{2}-\d{2}$/.test(t) || (t >= ST.from && t <= ST.to) })
+    if (!all.length) throw new Error('ไม่มีลูกค้าใหม่ในช่วงนี้')
+    const keys = Array.from(new Set(all.flatMap((x) => Object.keys(x.data)))).filter((k) => all.some((x) => String(x.data[k] || '').trim())).slice(0, 7)
+    return {
+      name: 'ลูกค้าใหม่', options: [['all', 'รายชื่อลูกค้าที่เปิดหัวใหม่']],
+      build: () => common({ kicker: 'NEW CUSTOMERS', title: 'รายชื่อลูกค้าเปิดหัวใหม่', sub: dTH(ST.from) + ' – ' + dTH(ST.to) + ' · ข้อมูลกลาง', meta: [['ช่วงวันที่', dTH(ST.from) + ' – ' + dTH(ST.to)], ['จำนวน', all.length + ' ราย'], ['ผู้พิมพ์', SESSION.user]],
+        cols: [{ h: 'บันทึกเมื่อ', w: '12%' }].concat(keys.map((k) => ({ h: k }))), rows: all.map((x) => ({ cells: [x.at].concat(keys.map((k) => x.data[k] || '')) })), sign: sign3 })
+    }
+  }
+
 
   // 📊 ผลนับสต๊อก
   async function rCount() {
