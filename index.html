@@ -505,6 +505,7 @@ window.APP_CONFIG = {
     { grp: 'รับเข้า · ตีคืน · สั่ง', id: 'receive', ic: '📥', t: 'รับเข้า', d: 'รายการแยกวัน / สรุปตามรหัส', run: (o) => rEnt('receive', o) },
     { grp: 'รับเข้า · ตีคืน · สั่ง', id: 'transfer', ic: '🚚', t: 'ตรวจรับของโอนย้าย', d: 'ใบโอน (Transfer) ใน SAP เทียบกับที่รับจริงในแอป รายวัน', run: rTransfer },
     { grp: 'รับเข้า · ตีคืน · สั่ง', id: 'return', ic: '↩️', t: 'ตีคืน', d: 'รายการ / สรุปตามรหัส · สถานะส่งคืนคลัง', run: (o) => rEnt('return', o) },
+    { grp: 'รับเข้า · ตีคืน · สั่ง', id: 'waste', ic: '🗑️', t: 'รายงานของเสีย', d: 'ของเสีย % เทียบยอดขาย DO · แยกตามสาเหตุ / สินค้าที่เสียบ่อย · เทียบช่วงก่อน', run: rWaste },
     { grp: 'รับเข้า · ตีคืน · สั่ง', id: 'gi', ic: '⏳', t: 'ตีคืนที่คลังยังไม่ทำ GI', d: 'ส่งคืนคลังแล้วแต่ SAP ยังไม่ตัดสต๊อก · ค้างกี่วัน', run: rGi },
     { grp: 'รับเข้า · ตีคืน · สั่ง', id: 'order', ic: '🛒', t: 'สั่งสินค้า', d: 'รายการ / สรุปตามรหัส', run: (o) => rEnt('order', o) },
     { grp: 'อื่น ๆ', id: 'sap', ic: '📋', t: 'ความเคลื่อนไหว SAP', d: 'Transfer / GR / DO / GI / CN / ปรับยอด ตามช่วงวันที่', run: rSap },
@@ -519,6 +520,59 @@ window.APP_CONFIG = {
   /* ---------- รายงานแอปที่เพิ่มทีหลัง: POS · ใบขอซื้อ · กระทบยอด · ราคาประจำเดือน · ลูกค้าใหม่ ---------- */
   const baht = (n) => (n == null || n === '' || isNaN(n) ? '' : Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))
   const sum = (L, f) => L.reduce((a, x) => a + (Number(f(x)) || 0), 0)
+  // 🗑️ รายงานของเสีย — จากแอปตีคืน (ไม่นับ "สินค้าผิด/ส่งเกิน") · มูลค่าตามราคาขายในแท็บ ฐานราคา · ยอดขายจาก DO − CN
+  const NOT_WASTE = /สินค้าผิด|ส่งเกิน/
+  const wReason = (note) => { const n = String(note || '').trim(); if (n.indexOf('⚠️ ไม่ได้คุณภาพ') === 0) return 'ไม่ได้คุณภาพตอนรับเข้า'; return (n.split(' — ')[0] || '').trim() || 'ไม่ระบุ' }
+  async function rWaste() {
+    const days = Math.round((Date.parse(ST.to) - Date.parse(ST.from)) / 86400000) + 1
+    const pFrom = addD(ST.from, -days), pTo = addD(ST.from, -1)
+    const [cur, prev, sapd] = await Promise.all([api('getEntriesRange', { app: 'return', from: ST.from, to: ST.to }), api('getEntriesRange', { app: 'return', from: pFrom, to: pTo }).catch(() => ({ items: [] })), api('getSapMoves', { from: pFrom }).catch(() => ({ rows: [] })), products()])
+    const all = (cur.items || []).filter((x) => x.qty > 0), W = all.filter((x) => !NOT_WASTE.test(wReason(x.note))), WR = all.filter((x) => NOT_WASTE.test(wReason(x.note)))
+    if (!all.length) throw new Error('ไม่มีรายการตีคืนในช่วงนี้')
+    const PW = (prev.items || []).filter((x) => x.qty > 0 && !NOT_WASTE.test(wReason(x.note)))
+    // ยอดขาย (แพค) = DO − CN แยกช่วงนี้ / ช่วงก่อน
+    const SOLD = {}, PSOLD = {}
+    ;(sapd.rows || []).forEach((r) => {
+      if (r.type !== 'DO' && r.type !== 'CN') return
+      const T = r.date >= ST.from && r.date <= ST.to ? SOLD : r.date >= pFrom && r.date <= pTo ? PSOLD : null
+      if (!T) return
+      const q = packsOf(pk(r.code), r.uom, r.type === 'DO' ? (r.qout || r.qin) : -(r.qin || r.qout)); if (q != null) T[r.code] = (T[r.code] || 0) + q
+    })
+    const sold = Object.values(SOLD).reduce((a, v) => a + Math.max(0, v), 0), psold = Object.values(PSOLD).reduce((a, v) => a + Math.max(0, v), 0)
+    const wq = sum(W, (x) => x.qty), pwq = sum(PW, (x) => x.qty)
+    const P = (w, s2) => (s2 + w > 0 && s2 > 0 ? w / (s2 + w) : null), pf = (v) => (v == null ? '–' : (Math.round(v * 1000) / 10) + '%')
+    const pc = P(wq, sold), ppc = P(pwq, psold)
+    const g = {}; W.forEach((x) => { const y = g[x.code] || (g[x.code] = { code: x.code, name: x.name || nm(x.code), pack: x.pack || pk(x.code), q: 0, n: 0, why: {} }); y.q += x.qty; y.n++; const r = wReason(x.note); y.why[r] = (y.why[r] || 0) + x.qty })
+    const items = Object.values(g).map((x) => Object.assign(x, { s: Math.max(0, SOLD[x.code] || 0), p: P(x.q, Math.max(0, SOLD[x.code] || 0)) })).sort((a, b) => b.q - a.q)
+    const meta = () => metaBase().concat([['ของเสีย', fmt(wq) + ' แพค = ' + pf(pc) + ' ของยอดขาย'], ['ช่วงก่อน (' + dTH(pFrom) + ' – ' + dTH(pTo) + ')', fmt(pwq) + ' แพค = ' + pf(ppc) + (pc != null && ppc != null ? (pc > ppc ? ' · ▲ แย่ลง' : pc < ppc ? ' · ▼ ดีขึ้น' : '') : '')]])
+    const note = 'ของเสีย = รายการในแอปตีคืน ไม่นับเหตุผล "สินค้าผิด/ส่งเกิน"' + (WR.length ? ' (' + WR.length + ' รายการ แยกไว้ในหัวข้อ สินค้าผิด/ส่งเกิน)' : '') + ' · % ของยอดขาย = ของเสีย ÷ (ขาย DO−CN + ของเสีย) นับเป็นแพค' + (sold ? '' : ' · ⚠️ ยังไม่มีข้อมูล DO ในช่วงนี้ จึงคิด % ไม่ได้')
+    return {
+      name: 'รายงานของเสีย', options: [['sum', 'สรุปตามสาเหตุ'], ['item', 'สินค้าที่เสียมากสุด'], ['day', 'รายวัน'], ['list', 'ทุกรายการ'], ['wrong', 'สินค้าผิด/ส่งเกิน (ไม่นับเป็นของเสีย)']],
+      build: (m) => {
+        const head = (k, t) => common({ kicker: 'WASTE · ' + k, title: t, sub: 'สาขา' + BR().name + ' · ' + dTH(ST.from) + ' – ' + dTH(ST.to), meta: meta(), noteBox: note, sign: sign3 })
+        if (m === 'sum') {
+          const r = {}; W.forEach((x) => { const k = wReason(x.note), y = r[k] || (r[k] = { n: 0, q: 0, c: new Set() }); y.n++; y.q += x.qty; y.c.add(x.code) })
+          const pr2 = {}; PW.forEach((x) => { const k = wReason(x.note); pr2[k] = (pr2[k] || 0) + x.qty })
+          const L = Object.keys(r).sort((a, b) => r[b].q - r[a].q)
+          return Object.assign(head('BY REASON', 'สรุปของเสียตามสาเหตุ'), { cols: [{ h: 'สาเหตุ' }, { h: 'รายการ', cls: 'n', w: '9%' }, { h: 'จำนวนรหัส', cls: 'n', w: '10%' }, { h: 'ของเสีย (แพค)', cls: 'n', w: '12%' }, { h: 'สัดส่วนในของเสีย', cls: 'n', w: '13%' }, { h: '% ของยอดขาย', cls: 'n', w: '12%' }, { h: 'ช่วงก่อน (แพค)', cls: 'n', w: '12%' }],
+            rows: L.map((k) => ({ cells: [k, r[k].n, r[k].c.size, fmt(r[k].q), pf(wq ? r[k].q / wq : null), pf(P(r[k].q, sold)), fmt(pr2[k] || 0)] })).concat([{ hl: true, cells: ['รวม', W.length, items.length, fmt(wq), '100%', pf(pc), fmt(pwq)] }]) })
+        }
+        if (m === 'item') {
+          return Object.assign(head('BY ITEM', 'สินค้าที่เสียมากสุด'), { cols: [{ h: 'ลำดับ', cls: 'c', w: '5%' }, { h: 'รหัสสินค้า', cls: 'code', w: '10%' }, { h: 'ชื่อสินค้า' }, { h: 'หน่วย', w: '10%' }, { h: 'เสีย (แพค)', cls: 'n', w: '9%' }, { h: 'ขาย DO (แพค)', cls: 'n', w: '10%' }, { h: '% เสีย', cls: 'n', w: '8%' }, { h: 'สาเหตุหลัก', w: '16%' }],
+            rows: items.map((x, i) => ({ hl: x.p != null && x.p >= 0.2, cells: [i + 1, x.code, x.name, x.pack, fmt(x.q), fmt(Math.round(x.s * 100) / 100), pf(x.p), Object.keys(x.why).sort((a, b) => x.why[b] - x.why[a])[0]] }))
+              .concat([{ hl: true, cells: ['', '', 'รวม', '', fmt(wq), fmt(Math.round(sold * 100) / 100), pf(pc), ''] }]), noteBox: note + ' · แถวไฮไลต์ = เสียเกิน 20% ควรลดยอดสั่ง · "–" = ไม่มียอดขาย DO ในช่วงนี้' })
+        }
+        if (m === 'day') {
+          const ds = Array.from(new Set(W.map((x) => x.date))).sort()
+          return Object.assign(head('DAILY', 'ของเสียรายวัน'), { cols: [{ h: 'วันที่', w: '18%' }, { h: 'รายการ', cls: 'n' }, { h: 'จำนวนรหัส', cls: 'n' }, { h: 'ของเสีย (แพค)', cls: 'n' }],
+            rows: ds.map((k) => { const L = W.filter((x) => x.date === k); return { cells: [dTH(k), L.length, new Set(L.map((x) => x.code)).size, fmt(sum(L, (x) => x.qty))] } }).concat([{ hl: true, cells: ['รวม', W.length, items.length, fmt(wq)] }]) })
+        }
+        const L = m === 'wrong' ? WR : W
+        return Object.assign(head(m === 'wrong' ? 'WRONG ITEMS' : 'ALL', m === 'wrong' ? 'สินค้าผิด / ส่งเกิน' : 'รายการของเสียทั้งหมด'), { cols: [{ h: 'วันที่', w: '11%' }, { h: 'รหัสสินค้า', cls: 'code', w: '10%' }, { h: 'ชื่อสินค้า' }, { h: 'หน่วย', w: '10%' }, { h: 'จำนวน', cls: 'n', w: '8%' }, { h: 'สาเหตุ / หมายเหตุ', w: '28%' }, { h: 'ผู้บันทึก', w: '10%' }],
+          rows: L.map((x) => ({ cells: [dTH(x.date), x.code, x.name || nm(x.code), x.pack || pk(x.code), fmt(x.qty), x.note, x.user] })).concat([{ hl: true, cells: ['', '', 'รวม', '', fmt(sum(L, (x) => x.qty)), '', ''] }]), empty: 'ไม่มีรายการ' })
+      }
+    }
+  }
   // 🧾 ยอดขายหน้าร้าน (POS)
   async function rPos() {
     const d = await api('posList', { from: ST.from, to: ST.to })
@@ -962,6 +1016,14 @@ window.APP_CONFIG = {
   })
   if (window.__RP_TEST) window.__RP = { REPORTS: REPORTS, ST: ST, runReport: runReport, packsOf: packsOf }
   render()
+  // ลิงก์ตรง ?r=waste (จากแอปตีคืน) → ช่วง "เดือนนี้" แล้วเปิดรายงานทันที (ต้องเข้าสู่ระบบอยู่แล้ว)
+  try {
+    const q = new URLSearchParams(location.search), rid = q.get('r')
+    if (rid && REPORTS.some((x) => x.id === rid)) {
+      history.replaceState(null, '', location.pathname)
+      if (SESSION) { const v = PRESETS.find((x) => x[0] === 'เดือนนี้'); if (v) { const d = v[1](); ST.from = d[0]; ST.to = d[1]; ls.set(K.state, ST); render() } runReport(rid) }
+    }
+  } catch (e) { /* ไม่เป็นไร */ }
 })()
 </script>
 </body>
