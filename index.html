@@ -725,6 +725,54 @@ window.APP_CONFIG = {
     return { rows: rows, days: days }
   }
   // 🔎 สรุปเหตุผลผลต่าง (เหมือนในแอปนับสต๊อก แต่ย้อนหลังได้ทุกรอบ)
+  /* ---------- v60: หาวันที่เริ่มผิด — สะสมรายวัน (รับเข้า−โอน/GR, GI−ตีคืน) แล้วหาวันแรกที่ส่วนต่างเริ่มค้างจนถึงปัจจุบัน ---------- */
+  const sdTH = (d) => { const q = String(d).split('-'); return Number(q[2]) + '/' + Number(q[1]) }
+  function gapSince(act, exp) {
+    const ds = Array.from(new Set(Object.keys(act).concat(Object.keys(exp)))).sort()
+    let cum = 0
+    const g = ds.map((d) => (cum = r3(cum + (act[d] || 0) - (exp[d] || 0))))
+    const fin = g.length ? g[g.length - 1] : 0
+    if (!fin) return null
+    const s = Math.sign(fin)
+    let k = g.length - 1
+    while (k > 0 && Math.sign(g[k - 1]) === s) k--
+    const days = []
+    for (let i = k; i < ds.length; i++) { const a = r3(act[ds[i]] || 0), e = r3(exp[ds[i]] || 0); if (r3(a - e) !== 0) days.push({ d: ds[i], a: a, e: e }) }
+    return { since: ds[k], days: days }
+  }
+  const CAUSE = {
+    c1n: { w: 'รับเข้าน้อยกว่าที่โอนมา', todo: 'ตรวจใบรับของ / ถามคลังว่าส่งครบไหม', ev: (d) => 'SAP โอน ' + fmt(d.e) + ' · แอปรับเข้า ' + fmt(d.a) },
+    c1p: { w: 'รับเข้าเกินที่โอนมา', todo: 'ตรวจว่ารับผิดรหัส หรือกรอกซ้ำ', ev: (d) => 'SAP โอน ' + fmt(d.e) + ' · แอปรับเข้า ' + fmt(d.a) },
+    c2n: { w: 'ตีคืนแล้วคลังยังไม่ทำ GI', todo: 'ตามคลังให้ทำ GI ของใบตีคืน', ev: (d) => 'ตีคืนในแอป ' + fmt(d.e) + ' · SAP GI ' + fmt(d.a) },
+    c2p: { w: 'คลังทำ GI เกินที่ตีคืน', todo: 'ตรวจว่าคลังทำ GI ซ้ำ / ผิดรหัส', ev: (d) => 'ตีคืนในแอป ' + fmt(d.e) + ' · SAP GI ' + fmt(d.a) }
+  }
+  function diffCause(dd, c1, c2, diff, st, exp, rem, dq) {
+    const causes = []
+    const add = (key, c, act, ex) => { if (!c || Math.sign(c) !== Math.sign(diff)) return; const g = gapSince(dd[act] || {}, dd[ex] || {}); if (g) causes.push({ key: key, since: g.since, days: g.days }) }
+    add(c1 < 0 ? 'c1n' : 'c1p', c1, 'R', 'TG')
+    add(c2 < 0 ? 'c2n' : 'c2p', c2, 'GI', 'Ret')
+    causes.sort((a, b) => (a.since < b.since ? -1 : a.since > b.since ? 1 : 0))
+    const verb = diff < 0 ? 'ขาด' : 'เกิน', head = [], ev = [], todo = []
+    causes.forEach((z) => { const K = CAUSE[z.key]; if (st !== 'part') head.push(verb + 'ตั้งแต่ ' + sdTH(z.since) + ' — ' + K.w); z.days.slice(0, 4).forEach((d) => ev.push({ d: sdTH(d.d), t: K.ev(d) })); todo.push(K.todo) })
+    if (st === 'part') {
+      head.push('อธิบายได้ ' + fmt(Math.abs(exp)) + (causes.length ? ' (ตั้งแต่ ' + sdTH(causes[0].since) + ')' : '') + ' · เหลือ ' + fmt(Math.abs(rem)) + ' ที่ยังหาสาเหตุไม่ได้')
+      ev.push({ d: 'เหลือ', t: verb + 'อีก ' + fmt(Math.abs(rem)) + (diff < 0 && dq > 0 ? ' · ช่วงนี้ SAP ตัดขาย (DO) ' + fmt(dq) : '') })
+      todo.push('เช็กบิลขาย (DO) / ของเสีย / เคลม / นับผิด')
+    } else if (st === 'unk') {
+      head.push(c1 === 0 && c2 === 0 ? 'รับเข้า/ตีคืนตรงกับ SAP — ไม่พบต้นเหตุ' : 'ข้อมูลรับเข้า/ตีคืนอธิบายผลต่างนี้ไม่ได้')
+      if (diff < 0 && dq > 0) ev.push({ d: 'ช่วงนี้', t: 'SAP ตัดขาย (DO) ' + fmt(dq) })
+      todo.push('ตรวจการขาย / ของเสีย / เคลม · นับซ้ำ')
+    } else if (!causes.length) head.push('อธิบายได้จากรับเข้า/ตีคืน (ไม่มีวันที่)')
+    return { since: causes.length ? causes[0].since : '', kinds: causes.map((z) => z.key), head: head, ev: ev, todo: todo.join(' · ') }
+  }
+  // จัดกลุ่มตามวันที่เริ่มผิด (เรียงเก่า→ใหม่ · ไม่ทราบวันอยู่ท้าย)
+  const sinceCmp = (a, b) => (!a === !b ? (a < b ? -1 : a > b ? 1 : 0) : a ? -1 : 1)
+  function diffGroups(list) {
+    const m = {}
+    list.forEach((x) => { const k = x.since || ''; const g = m[k] || (m[k] = { since: k, n: 0, kinds: [] }); g.n++; x.kinds.forEach((kk) => { if (g.kinds.indexOf(kk) < 0) g.kinds.push(kk) }) })
+    return Object.keys(m).sort(sinceCmp).map((k) => m[k])
+  }
+  const gKinds = (g) => (g.kinds.length ? g.kinds.map((k) => CAUSE[k].w).join(' / ') : 'ไม่พบรายการที่อธิบายได้')
   async function rWhy() {
     const C = await countDays()
     await products()
@@ -739,14 +787,16 @@ window.APP_CONFIG = {
       const from = prevDays.length ? addD(prevDays[prevDays.length - 1], 1) : addD(day, -29)
       const ag = {}, A = (c) => (ag[c] = ag[c] || { T: 0, GR: 0, GI: 0, CN: 0, DO: 0, R: 0, Ret: 0, bad: 0, pend: 0 })
       const packOf = {}; C.rows.forEach((r) => { packOf[r.sku] = r.pack })
+      const D = {}, DM = (c, k, d, v) => { const o = (D[c] = D[c] || {}), m = (o[k] = o[k] || {}); m[d] = (m[d] || 0) + v }
       ;(sm.rows || []).forEach((x) => {
         if (SAP5.indexOf(x.type) < 0 || x.date < from || x.date > day) return
         const c = String(x.code).toUpperCase(), v = packsOf(packOf[c] || pk(c), x.uom, Math.abs(+x.qin || 0) + Math.abs(+x.qout || 0))
         if (v == null) { A(c).bad++; return }
         A(c)[x.type === 'Transfer' ? 'T' : x.type] += v
+        if (x.type === 'Transfer' || x.type === 'GR') DM(c, 'TG', x.date, v); else if (x.type === 'GI') DM(c, 'GI', x.date, v)
       })
-      ;(rc.items || []).forEach((e) => { if (e.date >= from && e.date <= day) A(String(e.code).toUpperCase()).R += +e.qty || 0 })
-      ;(rt.items || []).forEach((e) => { if (e.date >= from && e.date <= day) { const a = A(String(e.code).toUpperCase()); a.Ret += +e.qty || 0; if (!e.sent) a.pend += +e.qty || 0 } })
+      ;(rc.items || []).forEach((e) => { if (e.date >= from && e.date <= day) { A(String(e.code).toUpperCase()).R += +e.qty || 0; DM(String(e.code).toUpperCase(), 'R', e.date, +e.qty || 0) } })
+      ;(rt.items || []).forEach((e) => { if (e.date >= from && e.date <= day) { const a = A(String(e.code).toUpperCase()); a.Ret += +e.qty || 0; DM(String(e.code).toUpperCase(), 'Ret', e.date, +e.qty || 0); if (!e.sent) a.pend += +e.qty || 0 } })
       const out = rows.map((r) => {
         const a = ag[r.sku] || A(r.sku), TG = r3(a.T + a.GR), c1 = r3(a.R - TG), c2 = r3(a.GI - a.Ret), why = []
         if (c1 < 0) why.push('รับเข้าน้อยกว่าโอน/GR ' + fmt(-c1) + ' (SAP ' + fmt(TG) + ' · แอปรับ ' + fmt(r3(a.R)) + ')')
@@ -762,20 +812,26 @@ window.APP_CONFIG = {
         const prev = allCnt.filter((p) => p.sku === r.sku && p.date < day && p.diff != null && Math.abs(p.diff) > 0.0005)
         if (prev.length) why.unshift('🔁 มีผลต่างซ้ำ ' + prev.length + ' ครั้งก่อนหน้า')
         if (st !== 'ok') why.push(st === 'part' ? 'เหลือที่ยังหาสาเหตุไม่ได้ ' + sg(rem) : 'ไม่พบข้อมูลที่อธิบายผลต่าง — ตรวจนับซ้ำ / ของเสีย / ขายไม่ตัดสต๊อก')
-        return { r: r, st: st, why: why, exp: exp, rem: rem }
+        return Object.assign({ r: r, st: st, why: why, exp: exp, rem: rem }, diffCause(D[r.sku] || {}, c1, c2, r.diff, st, exp, rem, r3(a.DO)))
       })
-      out.sort((a, b) => ({ unk: 0, part: 1, ok: 2 }[a.st] - { unk: 0, part: 1, ok: 2 }[b.st]) || Math.abs(b.r.diff) - Math.abs(a.r.diff))
+      out.sort((a, b) => sinceCmp(a.since, b.since) || Math.abs(b.r.diff) - Math.abs(a.r.diff))
       return (cache[day] = { from: from, out: out })
     }
-    const TH = { ok: '✔ อธิบายได้ครบ', part: '◐ บางส่วน', unk: '❓ ไม่ทราบสาเหตุ' }
     return {
       name: 'สรุปเหตุผลผลต่าง', options: C.days.map((k) => [k, 'รอบนับ ' + dTH(k)]),
       build: (day) => {
         const Z = analyze(day), n = (s) => Z.out.filter((x) => x.st === s).length
+        const gs = diffGroups(Z.out), rows = []
+        let i = 0
+        gs.forEach((g) => {
+          rows.push({ sec: (g.since ? 'เริ่มผิดตั้งแต่วันที่ ' + sdTH(g.since) : 'ไม่ทราบวันที่เริ่มผิด') + ' · ' + g.n + ' รหัส' })
+          Z.out.filter((x) => (x.since || '') === g.since).forEach((x) => rows.push({ hl: x.st === 'unk', cells: [++i, x.r.sku + ' ' + x.r.name, sg(x.r.diff), x.head.join(' / ') + (x.ev.length ? ' — ' + x.ev.map((e) => e.d + ' ' + e.t).join(' ; ') : '') + (x.why.length && x.why[0].indexOf('🔁') === 0 ? ' · ' + x.why[0] : ''), '☐ ' + x.todo + ' ........'] }))
+        })
         return common({ kicker: 'STOCK COUNT · VARIANCE REASONS', title: 'สรุปเหตุผลผลต่าง', sub: 'สาขา' + BR().name + ' · รอบนับ ' + dTH(day) + ' · เทียบข้อมูล ' + dTH(Z.from) + ' – ' + dTH(day),
           meta: [['สาขา', BR().name], ['วันที่นับ', dTH(day)], ['ผู้พิมพ์', SESSION.user], ['อธิบายได้ครบ', n('ok') + ' รหัส'], ['บางส่วน', n('part') + ' รหัส'], ['ไม่ทราบสาเหตุ', n('unk') + ' รหัส']],
-          cols: [{ h: 'ลำดับ', cls: 'c', w: '5%' }, { h: 'รหัสสินค้า', cls: 'code', w: '10%' }, { h: 'ชื่อสินค้า', w: '19%' }, { h: 'ในระบบ', cls: 'n', w: '7%' }, { h: 'นับจริง', cls: 'n', w: '7%' }, { h: 'ผลต่าง', cls: 'n', w: '7%' }, { h: 'ผลวิเคราะห์', cls: 'c', w: '11%' }, { h: 'เหตุผลที่พบ' }],
-          rows: Z.out.map((x, i) => ({ hl: x.st === 'unk', cells: [i + 1, x.r.sku, x.r.name, fmt(x.r.sys), fmt(x.r.counted), sg(x.r.diff), TH[x.st], x.why.join(' · ')] })),
+          cols: [{ h: 'ลำดับ', cls: 'c', w: '5%' }, { h: 'สินค้า', w: '24%' }, { h: 'ผลต่าง', cls: 'n', w: '8%' }, { h: 'สาเหตุ (เริ่มผิดตั้งแต่วันไหน)' }, { h: 'ต้องทำ', w: '22%' }],
+          rows: rows,
+          summary: '<b>วิธีอ่าน:</b> ผลต่าง = นับจริง − ในระบบ · วันที่เริ่มผิด = วันแรกที่ "รับเข้าในแอป เทียบ โอน/GR ใน SAP" หรือ "ตีคืนในแอป เทียบ GI ใน SAP" เริ่มไม่ตรงกันและค้างมาถึงวันนับ (ถ้าโอนวันนี้แต่รับวันรุ่งขึ้น จะหักกลบกันให้)',
           empty: 'รอบนี้ไม่มีผลต่าง', noteBox: 'หมายเหตุ / การดำเนินการ:', sign: ['ผู้นับ', 'ผู้ตรวจสอบ', 'ผู้จัดการสาขา'] })
       }
     }
