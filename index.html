@@ -44,7 +44,7 @@ input[type=date], input[type=text], input[type=password], select { width: 100%; 
 .fin-file { background: var(--gl); border-radius: 12px; padding: 10px 12px; margin-bottom: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 14px; }
 .fin-h { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 10px 0 6px; color: var(--deep); } .fin-h small { color: var(--muted); font-size: 12px; }
 .fin-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 2px 12px; } .fin-grid em { font-style: normal; font-weight: 400; color: var(--muted); }
-.fin-grid input[type=text], .fin-grid select { min-height: 42px; }
+.fin-grid input[type=text], .fin-grid input[type=date], .fin-grid input[type=time], .fin-grid select { min-height: 42px; }
 .chk { display: flex; gap: 8px; align-items: center; margin: 8px 0; font-size: 14px; color: var(--ink); }
 .fin-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 12px 0; }
 .fin-tiles div { background: var(--bg); border-radius: 12px; padding: 8px 12px; } .fin-tiles small { display: block; color: var(--muted); font-size: 12px; } .fin-tiles b { font-size: 20px; }
@@ -811,7 +811,7 @@ window.APP_CONFIG = {
     const C = await countDays()
     await products()
     const old = addD(C.days[C.days.length - 1], -45)
-    const [hist, sm, rc, rt] = await Promise.all([api('getCountResults', { from: old, to: ST.to }), api('getSapMoves', { from: old }), api('getEntriesRange', { app: 'receive', from: old, to: ST.to }), api('getReturns', { from: old })])
+    const [hist, sm, rc, rt] = await Promise.all([api('getCountResults', { from: old, to: ST.to }), api('getSapMoves', { from: old }), api('getEntriesRange', { app: 'receive', from: old, to: addD(C.days[0], 1) }), api('getReturns', { from: old })])
     const allCnt = hist.rows || []
     const cache = {}
     const analyze = (day) => {
@@ -1020,7 +1020,7 @@ window.APP_CONFIG = {
     const C = await countDays()
     await products()
     const old = addD(C.days[C.days.length - 1], -60)
-    const [hist, sm, rc, rt] = await Promise.all([api('getCountResults', { from: old, to: ST.to }), api('getSapMoves', { from: old }), api('getEntriesRange', { app: 'receive', from: old, to: ST.to }), api('getReturns', { from: old })])
+    const [hist, sm, rc, rt] = await Promise.all([api('getCountResults', { from: old, to: ST.to }), api('getSapMoves', { from: old }), api('getEntriesRange', { app: 'receive', from: old, to: addD(C.days[0], 1) }), api('getReturns', { from: old })])
     const allCnt = hist.rows || [], packOf = {}, D = {}, bad = {}
     C.rows.forEach((r) => { packOf[r.sku] = r.pack })
     const DM = (c, k, d, v) => { const o = (D[c] = D[c] || {}), m = (o[k] = o[k] || {}); m[d] = (m[d] || 0) + v }
@@ -1029,28 +1029,47 @@ window.APP_CONFIG = {
       const c = String(x.code).toUpperCase(), v = packsOf(packOf[c] || pk(c), x.uom, Math.abs(+x.qin || 0) + Math.abs(+x.qout || 0))
       if (v == null) { bad[c] = (bad[c] || 0) + 1; return }
       if (x.type === 'Transfer' || x.type === 'GR') DM(c, 'TG', x.date, v)
+      if (x.type === 'GR') DM(c, 'GRd', x.date, v)
+      if (x.type === 'CN') DM(c, 'CN', x.date, v)
       if (x.type === 'Transfer') DM(c, 'TR', x.date, v)
       if (x.type === 'GI') DM(c, 'GI', x.date, v)
       if (x.type === 'DO') DM(c, 'DO', x.date, v)
     })
-    ;(rc.items || []).forEach((e) => { DM(String(e.code).toUpperCase(), 'R', e.date, +e.qty || 0) })
-    ;(rt.items || []).forEach((e) => { DM(String(e.code).toUpperCase(), 'Ret', e.date, +e.qty || 0) })
     const firstDay = allCnt.length ? allCnt.reduce((a, r) => (r.date < a ? r.date : a), allCnt[0].date) : old
-    return { C: C, allCnt: allCnt, D: D, bad: bad, firstDay: firstDay }
+    return { C: C, allCnt: allCnt, D: D, bad: bad, firstDay: firstDay, recE: rc.items || [], retE: rt.items || [] }
+  }
+  // ใส่รับเข้า/ตีคืนของแอปตามช่วงเวลาที่เลือก: ข้อมูลของวันสุดท้ายที่เวลาเกิน "ตัดเวลา" ไม่นับ (ใบ SAP ไม่มีเวลา นับตามวันที่เอกสาร)
+  function finApply(S, to, cut) {
+    Object.keys(S.D).forEach((c) => { S.D[c].R = {}; S.D[c].Ret = {} })
+    S.cutSku = {}
+    const put = (arr, key) => arr.forEach((e) => {
+      if (e.date > to) return
+      const c = String(e.code).toUpperCase()
+      if (e.date === to && e.time && cut && String(e.time).slice(0, 5) > cut) { S.cutSku[c] = 1; return }
+      const o = (S.D[c] = S.D[c] || {}), m = (o[key] = o[key] || {})
+      m[e.date] = r3((m[e.date] || 0) + (+e.qty || 0))
+    })
+    put(S.recE, 'R'); put(S.retE, 'Ret')
   }
   const sumD = (m, a, b) => r3(Object.keys(m || {}).reduce((s, d) => (d > a && d < b ? s + m[d] : s), 0))
   const sliceD = (m, a, b) => { const o = {}; Object.keys(m || {}).forEach((d) => { if (d > a && d < b) o[d] = m[d] }); return o }
   // วิเคราะห์ 1 รหัส → { text, since, ... }  (diff = นับจริง − ระบบ ตามแอป)
-  function finReason(S, sku, diff, row, day) {
-    const a = Math.abs(diff), q = (n) => fmt(n) + ' ชิ้น', vb = diff < 0 ? 'ขาด' : 'เกิน', ov = diff < 0 ? 'เกิน' : 'ขาด'
+  function finReason(S, sku, diff, row, day, conv, W) {
+    const endEx = addD(W.to, 1), base0 = W.from ? addD(W.from, -1) : S.firstDay, base = S.recFirst && addD(S.recFirst, -1) > base0 ? addD(S.recFirst, -1) : base0
+    // diff = นับจริง − ระบบ (ตามแอป) · ในไฟล์การเงิน บวก = เกิน ลบ = ขาด (ตามคอลัมน์ผลต่างของไฟล์)
+    const a = Math.abs(diff), q = (n) => fmt(n) + ' ชิ้น', isOver = conv === 'cs' ? diff > 0 : diff < 0
+    const vb = isOver ? 'เกิน' : 'ขาด', ov = isOver ? 'ขาด' : 'เกิน'
     const pall = S.allCnt.filter((p) => p.sku === sku && p.date < day && p.diff != null).sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0))
     if (row && row.sys == null) return { text: 'รหัสนี้ไม่มียอดในระบบ SAP ของสาขา แต่มีของจริง ' + q(row.counted || a) + ' (ยังไม่ได้โอนของเข้า หรือรหัสในระบบไม่ตรงกับของจริง)', kind: 'nosap' }
     if (row && row.counted === 0 && row.sys > 0 && row.sys < 1) return { text: 'ในระบบเหลือเศษ ' + fmt(row.sys) + ' แพ็ค (ไม่ถึง 1 แพ็ค) แต่ของจริงไม่มีแล้ว ต้องปรับเศษทิ้งในระบบ', kind: 'frac' }
     let lastOk = null; pall.forEach((p) => { if (Math.abs(p.diff) < 0.0005) lastOk = p.date })
-    const start = lastOk || S.firstDay, d = S.D[sku] || {}
-    const TGm = sliceD(d.TG, start, day), Rm = sliceD(d.R, start, day), GIm = sliceD(d.GI, start, day), Retm = sliceD(d.Ret, start, day)
+    const start = lastOk && lastOk > base ? lastOk : base, d = S.D[sku] || {}
+    let TGm = sliceD(d.TG, start, endEx), Rm = sliceD(d.R, start, endEx), GIm = sliceD(d.GI, start, endEx), Retm = sliceD(d.Ret, start, endEx)
+    // ของวันสุดท้ายที่มีรายการหลังเวลาตัดข้อมูล: เทียบเอกสารกับรายการรับ/ตีคืนของวันนั้นให้ครบไม่ได้ → ไม่นำวันนั้นมาเทียบ
+    if (S.cutSku && S.cutSku[sku]) [TGm, Rm, GIm, Retm].forEach((m) => { delete m[W.to] })
     const sum = (m) => r3(Object.keys(m).reduce((s, k) => s + m[k], 0))
     const c1 = r3(sum(Rm) - sum(TGm)), c2 = r3(sum(GIm) - sum(Retm))
+    // ระบบเกิน (นับจริง < ระบบ): โอนมามากกว่าที่รับ / ตีคืนแต่ยังไม่ตัด · ระบบขาด: กลับกัน
     let exp = r3((c1 !== 0 && Math.sign(c1) === Math.sign(diff) ? c1 : 0) + (c2 !== 0 && Math.sign(c2) === Math.sign(diff) ? c2 : 0))
     const over = Math.abs(exp) > Math.abs(diff) + 0.0005, raw = Math.abs(exp)
     if (over) exp = diff
@@ -1061,42 +1080,58 @@ window.APP_CONFIG = {
     add(c1 < 0 ? 'c1n' : 'c1p', c1, Rm, TGm)
     add(c2 < 0 ? 'c2n' : 'c2p', c2, GIm, Retm)
     causes.sort((x, y) => (x.since < y.since ? -1 : x.since > y.since ? 1 : 0))
-    // ทุกบรรทัดขึ้นต้นด้วยวันที่ แล้วตามด้วยจำนวน
+    const gr = (dt) => r3((d.GRd || {})[dt] || 0)
+    // x.a = ที่รับ/ตัดจริง · x.e = ที่ควรเป็นตามเอกสารโอน/ใบตีคืน
     const DT = {
-      c1n: (x) => 'วันที่ ' + sdTH(x.d) + ' ระบบโอนมา ' + fmt(x.e) + ' ร้านรับ ' + fmt(x.a) + ' (ขาด ' + q(r3(x.e - x.a)) + ') อาจเป็นเพราะคลังโอนเกินกว่าที่ส่งมาจริง',
-      c1p: (x) => 'วันที่ ' + sdTH(x.d) + ' ระบบโอนมา ' + fmt(x.e) + ' ร้านรับ ' + fmt(x.a) + ' (เกิน ' + q(r3(x.a - x.e)) + ') อาจเป็นเพราะรับผิดรหัสหรือกรอกรับซ้ำ',
-      c2n: (x) => 'วันที่ ' + sdTH(x.d) + ' ร้านตีคืน ' + fmt(x.e) + ' คลังรับคืน ' + fmt(x.a) + (x.a > 0 ? ' (คลังรับคืนไม่ครบ ' : ' (คลังยังไม่รับคืน ') + q(r3(x.e - x.a)) + ')',
-      c2p: (x) => 'วันที่ ' + sdTH(x.d) + ' ร้านตีคืน ' + fmt(x.e) + ' คลังรับคืน ' + fmt(x.a) + ' (เกิน ' + q(r3(x.a - x.e)) + ') อาจเป็นเพราะคลังบันทึกซ้ำหรือผิดรหัส'
+      c1n: (x) => gr(x.d) > 0 ? 'วันที่ ' + sdTH(x.d) + ' ระบบรับเข้าเกินมา ' + q(r3(x.e - x.a)) + ' (โอน ' + q(r3(x.e - gr(x.d))) + ' + GR ' + q(gr(x.d)) + ' รวม ' + q(x.e) + ' แต่นับรับเข้าได้แค่ ' + q(x.a) + ') อาจเป็น GR เกิน' : 'วันที่ ' + sdTH(x.d) + ' มีการโอนเกินมา ' + q(r3(x.e - x.a)) + ' (ระบบโอนมา ' + q(x.e) + ' แต่นับรับเข้าได้แค่ ' + q(x.a) + ')',
+      c1p: (x) => 'วันที่ ' + sdTH(x.d) + ' รับเข้าเกินใบโอน ' + q(r3(x.a - x.e)) + ' (ระบบโอนมา ' + q(x.e) + ' แต่นับรับเข้าได้ ' + q(x.a) + ')',
+      c2n: (x) => 'วันที่ ' + sdTH(x.d) + ' ตีของคืนไป ' + q(x.e) + (x.a > 0 ? ' แต่ตัดออกจากระบบแค่ ' + q(x.a) : ' แต่ยังไม่ตัดออกจากระบบ'),
+      c2p: (x) => 'วันที่ ' + sdTH(x.d) + ' ตีของคืนไป ' + q(x.e) + ' แต่ตัดออกจากระบบ ' + q(x.a) + ' (ตัดเกิน ' + q(r3(x.a - x.e)) + ')'
+    }
+    // จับคู่รหัสอื่นที่รับเข้า "ตรงข้ามพอดี" ในวันเดียวกัน → อาจโอน/รับสลับรหัสกัน (เทียบจากเอกสารจริงเท่านั้น)
+    const swapCand = (dt, g0) => {
+      const all = Object.keys(S.D).filter((c) => c !== sku && r3(((S.D[c].R || {})[dt] || 0) - ((S.D[c].TG || {})[dt] || 0)) === -g0)
+      const near = all.filter((c) => c.slice(0, 4) === sku.slice(0, 4))
+      return near.length ? near : all.length <= 1 ? all : []
     }
     const lines = []
     let kind = 'cnt'
     if (causes.length) {
       kind = 'rcv'
       causes.forEach((z) => {
-        z.days.slice(0, 4).forEach((x) => lines.push(DT[z.key](x)))
+        z.days.slice(0, 4).forEach((x) => {
+          lines.push(DT[z.key](x))
+          if (z.key === 'c1n' || z.key === 'c1p') {
+            const g0 = r3(x.a - x.e), hit = swapCand(x.d, g0)
+            if (hit.length && hit.length <= 2) lines.push('วันที่ ' + sdTH(x.d) + ' อาจมีการโอนสินค้ารหัส ' + sku + ' กับ ' + hit.join(' หรือ ') + ' สลับกัน (' + hit.join('/') + ' ' + (g0 < 0 ? 'รับเข้าเกิน' : 'รับเข้าขาด') + 'ใบโอนพอดี ' + q(Math.abs(g0)) + ')')
+          }
+        })
         if (z.days.length > 4) lines.push('…และอีก ' + (z.days.length - 4) + ' วัน')
-        if (z.key === 'c1n' || z.key === 'c1p') {
-          const x = z.days[0], g0 = r3(x.a - x.e), hit = Object.keys(S.D).filter((c) => c !== sku && c.slice(0, 4) === sku.slice(0, 4) && r3(((S.D[c].R || {})[x.d] || 0) - ((S.D[c].TG || {})[x.d] || 0)) === -g0)
-          if (hit.length === 1) lines.push('วันที่ ' + sdTH(x.d) + ' อาจรับผิดรหัส — รหัสนี้รับ' + (g0 < 0 ? 'ขาด' : 'เกิน') + ' ' + q(Math.abs(g0)) + ' ส่วน ' + hit[0] + ' รับ' + (g0 < 0 ? 'เกิน' : 'ขาด') + 'พอดีกัน')
-        }
       })
-      if (over) lines.push('(ค้างรวม ' + q(raw) + ' แต่ผลนับต่างจริง ' + q(a) + ')')
-      if (st === 'part') lines.push('อธิบายได้ ' + q(Math.abs(exp)) + ' ส่วนที่เหลืออีก ' + q(Math.abs(rem)) + ' ยังไม่ทราบสาเหตุ')
+      if (over) lines.push('(เอกสารต่างกันรวม ' + q(raw) + ' แต่ผลนับต่างจริง ' + q(a) + ')')
     }
-    let when = ''
-    if (cs) {
-      const fine = cs.before && Math.abs(cs.bd || 0) < 0.0005
-      when = cs.today ? 'วันที่ ' + sdTH(day) + ' พบ' + vb + ' ' + q(a) + (fine ? ' (วันที่ ' + sdTH(cs.before) + ' นับยังตรง)' : '')
-        : !cs.before ? 'ตั้งแต่วันที่ ' + sdTH(cs.first) + ' ' + vb + ' ' + q(a) + ' (เป็นวันแรกที่มีข้อมูลนับ)'
-        : 'ตั้งแต่วันที่ ' + sdTH(cs.first) + ' ' + vb + ' ' + q(a) + (fine ? ' (วันที่ ' + sdTH(cs.before) + ' นับยังตรง)' : ' (ก่อนหน้านั้น' + ov + ')')
+    const unk = (dt, note) => 'วันที่ ' + sdTH(dt) + (isOver ? ' มียอดเกินมา' : ' มียอดขาดไป') + (causes.length ? 'อีก ' : ' ') + q(causes.length ? Math.abs(rem) : a) + ' ไม่ทราบสาเหตุ' + (note ? ' (' + note + ')' : '')
+    if (!causes.length || st === 'part') {
+      let w = ''
+      if (cs) {
+        const fine = cs.before && Math.abs(cs.bd || 0) < 0.0005
+        const first = cs.today ? day : cs.first
+        w = !cs.before && !cs.today ? unk(first, 'เป็นวันแรกที่มีข้อมูลนับ') : unk(first, fine ? 'วันที่ ' + sdTH(cs.before) + ' นับยังตรง' : 'วันที่ ' + sdTH(cs.before) + ' ยอด' + ov)
+      } else w = unk(day, 'ไม่มีผลนับก่อนหน้าให้เทียบ')
+      lines.push(w)
     }
-    if (!causes.length) lines.push(when || 'วันที่ ' + sdTH(day) + ' นับ' + vb + ' ' + q(a) + ' (ไม่ทราบวันที่เริ่มผิด)')
-    else if (st !== 'ok' && when) lines.push('ส่วนที่เหลือ: ' + when)
-    const last = pall.slice(-9).map((p) => Math.sign(r3(p.diff))).concat([Math.sign(diff)])
-    let flips = 0; for (let i = 1; i < last.length; i++) if (last[i] !== last[i - 1]) flips++
-    if (st !== 'ok' && flips >= 3) lines.push('ผลนับไม่คงที่ บางครั้งขาดบางครั้งเกิน อาจนับพลาด')
+    // ระบบเกิน: ดูเอกสาร CN ที่เข้าสต๊อกในช่วงนั้น (อาจเข้าสต๊อกผิด)
+    if (st !== 'ok' && diff < 0) {
+      const cn = sliceD(d.CN, cs && cs.before && cs.before > start ? cs.before : start, endEx)
+      Object.keys(cn).sort().filter((k) => Math.abs(cn[k] - a) < 0.0005).slice(-2).forEach((k) => lines.push('วันที่ ' + sdTH(k) + ' มี CN เข้าสต๊อก ' + q(r3(cn[k])) + ' ตรงกับยอดที่เกิน อาจเป็น CN เข้าสต๊อกผิด'))
+    }
+    // ระบบเกิน: มี GR เข้าระบบจำนวนเท่ายอดที่เกินพอดี (หลังวันที่นับยังตรง) → อาจเป็น GR เกิน หรือโอนผิดคลัง
+    if (st !== 'ok' && diff < 0 && !causes.length) {
+      const g0 = sliceD(d.GRd, cs && cs.before && cs.before > start ? cs.before : start, endEx)
+      Object.keys(g0).sort().filter((k) => Math.abs(g0[k] - a) < 0.0005).slice(-2).forEach((k) => lines.push('วันที่ ' + sdTH(k) + ' มี GR เข้าระบบ ' + q(r3(g0[k])) + ' ตรงกับยอดที่เกิน อาจเป็น GR เกิน หรือโอนเข้าผิดคลัง'))
+    }
     const tr = sumD(d.TR, addD(day, -1), addD(day, 1))
-    if (diff < 0 && tr > 0 && !causes.length) lines.push('หมายเหตุ: วันนับ (' + sdTH(day) + ') คลังโอนของมา ' + q(tr) + ' ตรวจว่ารวมในยอดระบบแล้วหรือยัง/ของมาครบตอนนับไหม')
+    if (diff < 0 && tr > 0 && !causes.length && W.to < day) lines.push('หมายเหตุ: วันนับ (' + sdTH(day) + ') คลังโอนของมา ' + q(tr) + ' ตรวจว่ารวมในยอดระบบแล้วหรือยัง/ของมาครบตอนนับไหม')
     return { text: lines.join('\n'), kind: kind, since: cs ? cs.first : '', cs: cs }
   }
   const finLS = 'rp_fin_cfg'
@@ -1119,7 +1154,9 @@ window.APP_CONFIG = {
     return F
   }
   function finRun(F) {
-    const { S, cfg, day } = F, res = []
+    const { S, cfg, day } = F, res = [], W = { from: cfg.from || '', to: cfg.to || addD(day, -1), cut: cfg.cut || '' }
+    S.recFirst = S.recE.reduce((m, e) => (!m || e.date < m ? e.date : m), '')
+    finApply(S, W.to, W.cut)
     const rowsDay = {}; S.C.rows.filter((r) => r.date === day).forEach((r) => { rowsDay[r.sku] = r })
     const dn = cfg.diffCol, cn = cfg.codeCol
     for (let r = cfg.startRow; r <= F.sh.maxRow; r++) {
@@ -1135,14 +1172,15 @@ window.APP_CONFIG = {
       else if (ap.diff == null) { item.st = 'ok'; item.use = fileDiff }
       else if (Math.abs(ap.diff - fileDiff) <= 0.005) { item.st = 'ok'; item.use = ap.diff }
       else { item.st = 'diffx'; item.use = fileDiff }
-      if (item.st === 'ok' || item.st === 'uncnt' || (item.st === 'diffx' && cfg.force)) { const ap2 = item.st === 'uncnt' ? Object.assign({}, ap, { counted: r3(ap.sys + item.use) }) : ap, z = finReason(S, code, item.use, ap2, day); item.text = z.text; item.kind = z.kind; item.since = z.since }
+      if (item.st === 'ok' || item.st === 'uncnt' || (item.st === 'diffx' && cfg.force)) { const ap2 = item.st === 'uncnt' ? Object.assign({}, ap, { counted: r3(ap.sys + item.use) }) : ap, z = finReason(S, code, item.use, ap2, day, cfg.conv, W); item.text = z.text; item.kind = z.kind; item.since = z.since }
       res.push(item)
     }
-    // จับคู่รหัสที่ผลต่างตรงข้ามกัน เริ่มพร้อมกัน (น่าจะวางสลับกัน)
+    // จับคู่รหัสที่ผลต่างตรงข้ามกัน เริ่มพร้อมกัน (อาจวางสลับกัน)
+    const lab = (u) => (cfg.conv === 'cs' ? u > 0 : u < 0)
     res.forEach((x) => {
       if (!x.text || x.kind !== 'cnt' || !x.since || x.use == null) return
       const p = res.find((y) => y !== x && y.text && y.kind === 'cnt' && y.since === x.since && y.use != null && Math.abs(y.use + x.use) < 0.0005 && y.code.slice(0, 5) === x.code.slice(0, 5))
-      if (p) x.text = 'ตั้งแต่วันที่ ' + sdTH(x.since) + (x.use < 0 ? ' ขาด ' : ' เกิน ') + fmt(Math.abs(x.use)) + ' ชิ้น ตรงข้ามกับ ' + p.code + ' ที่' + (p.use < 0 ? 'ขาด ' : 'เกิน ') + fmt(Math.abs(p.use)) + ' ชิ้นพอดี อาจวางสลับกัน'
+      if (p) x.text = 'ตั้งแต่วันที่ ' + sdTH(x.since) + (lab(x.use) ? ' เกิน ' : ' ขาด ') + fmt(Math.abs(x.use)) + ' ชิ้น ตรงข้ามกับ ' + p.code + ' ที่' + (lab(p.use) ? 'เกิน ' : 'ขาด ') + fmt(Math.abs(p.use)) + ' ชิ้นพอดี อาจวางสลับกัน'
     })
     F.res = res
     return res
@@ -1164,16 +1202,22 @@ window.APP_CONFIG = {
       L('', 'ชีตที่ใช้', sel('sheet', sheetOpts, cfg.sheet)) + L('', 'ข้อมูลเริ่มที่แถว', inp('startRow', cfg.startRow)) +
       L('', 'คอลัมน์รหัสสินค้า' + (F.hdr.code ? ' <em>(หัว: ' + esc(F.hdr.codeT) + ')</em>' : ''), inp('codeCol', colL(cfg.codeCol))) +
       L('', 'คอลัมน์ผลต่าง' + (F.hdr.diff ? ' <em>(หัว: ' + esc(F.hdr.diffT) + ')</em>' : ''), inp('diffCol', colL(cfg.diffCol))) +
-      L('', 'ผลต่างในไฟล์คือ', sel('conv', [['sc', 'ระบบ − นับจริง (บวก = นับขาด)'], ['cs', 'นับจริง − ระบบ (บวก = นับเกิน)']], cfg.conv)) +
+      L('', 'ผลต่างในไฟล์คือ', sel('conv', [['sc', 'ระบบ − นับจริง (บวก = เกิน ลบ = ขาด)'], ['cs', 'นับจริง − ระบบ (บวก = เกิน ลบ = ขาด)']], cfg.conv)) +
       L('', 'คอลัมน์ที่จะใส่สาเหตุ' + (F.hdr.why ? ' <em>(หัว: ' + esc(F.hdr.whyT) + ')</em>' : ''), inp('whyCol', colL(cfg.whyCol))) +
       L('', 'ถ้าช่องสาเหตุมีข้อความอยู่แล้ว', sel('exist', [['skip', 'ข้ามแถวนั้น'], ['over', 'เขียนทับ'], ['add', 'ต่อท้าย']], cfg.exist)) +
       L('', 'เทียบกับผลนับวันที่', sel('day', dayOpts, F.day)) + '</div>' +
+      '<div class="fin-h"><b>ช่วงข้อมูลที่ใช้หาสาเหตุ</b><small>เอกสารโอน/GR/CN/ตีคืน และรายการรับเข้า-ตีคืนในแอป · เว้นว่าง = ให้แอปเลือกเอง</small></div>' +
+      '<div class="fin-grid">' + L('', 'ตั้งแต่วันที่', '<input type="date" data-k="from" value="' + esc(cfg.from || '') + '">') +
+      L('', 'ถึงวันที่ <em>(เว้นว่าง = วันก่อนวันนับ ' + esc(sdTH(addD(F.day, -1))) + ')</em>', '<input type="date" data-k="to" value="' + esc(cfg.to || '') + '">') +
+      L('', 'ไม่เอาข้อมูลหลังเวลา <em>(เฉพาะวันสุดท้าย)</em>', '<input type="time" data-k="cut" value="' + esc(cfg.cut || '') + '">') + '</div>' +
+      '<p class="hint">แอปรับของมีข้อมูลตั้งแต่ ' + esc(F.S.recFirst ? sdTH(F.S.recFirst) : '-') + ' · ถ้าเลือกช่วงก่อนหน้านั้น แอปจะเริ่มเทียบจากวันนี้ ไม่งั้นจะเห็นเหมือนไม่มีการรับของ</p>' +
+      '<p class="hint">ใบ SAP ไม่มีเวลา ถ้าวันสุดท้ายมีรายการรับเข้า/ตีคืนในแอปที่เกินเวลานี้ แอปจะไม่นำวันนั้นมาเทียบ</p>' +
       '<label class="chk"><input type="checkbox" data-k="force"' + (cfg.force ? ' checked' : '') + '> ใส่สาเหตุแม้ยอดไม่ตรงกับแอป (ใช้ยอดในไฟล์)</label>' +
       '<div class="fin-tiles"><div><small>แถวที่อ่านได้</small><b>' + res.length + '</b></div><div class="g"><small>ยอดตรงกับแอป</small><b>' + ok + '</b></div><div class="w"><small>ต้องดูเอง</small><b>' + chk + '</b></div><div><small>จะใส่สาเหตุ</small><b>' + filled + '</b></div></div>' +
       '<div class="fin-h"><b>ตัวอย่างผลที่จะใส่</b><small>ยังไม่แก้ไฟล์จนกว่าจะกดดาวน์โหลด</small></div>' +
       '<div class="fin-tw"><table><thead><tr><th>แถว</th><th>รหัส</th><th>ไฟล์</th><th>แอป</th><th>สาเหตุที่จะใส่</th></tr></thead><tbody>' +
-      (res.filter((x) => x.st !== 'zero' && x.st !== 'skip').map((x) => '<tr' + (x.st === 'ok' ? '' : ' class="w"') + '><td>' + x.row + '</td><td>' + esc(x.code) + '</td><td>' + (x.fileDiff == null ? '' : sg(x.fileDiff)) + '</td><td style="color:' + finBadge[x.st][1] + '">' + (x.st === 'ok' ? 'ตรง' : x.appDiff == null ? '-' : sg(x.appDiff)) + '</td><td>' + (x.text ? esc(x.text).replace(/\n/g, '<br>') + (x.exist && cfg.exist === 'skip' ? ' <i>(มีข้อความเดิม → ข้าม)</i>' : '') : '<span style="color:' + finBadge[x.st][1] + '">' + finBadge[x.st][0] + ' → ไม่ใส่</span>') + '</td></tr>').join('') || '<tr><td colspan="5">ไม่พบแถวที่มีผลต่าง — เช็กคอลัมน์รหัส/ผลต่าง/แถวเริ่มต้น</td></tr>') + '</tbody></table></div>' +
-      '<p class="hint">ผลต่างในตาราง: ไฟล์/แอป แสดงตามทิศ "นับจริง − ระบบ" (ลบ = นับขาด)</p>' +
+      (res.filter((x) => x.st !== 'zero' && x.st !== 'skip').map((x) => '<tr' + (x.st === 'ok' ? '' : ' class="w"') + '><td>' + x.row + '</td><td>' + esc(x.code) + '</td><td>' + (x.fileDiff == null ? '' : sg(cfg.conv === 'sc' ? -x.fileDiff : x.fileDiff)) + '</td><td style="color:' + finBadge[x.st][1] + '">' + (x.st === 'ok' ? 'ตรง' : x.appDiff == null ? '-' : sg(cfg.conv === 'sc' ? -x.appDiff : x.appDiff)) + '</td><td>' + (x.text ? esc(x.text).replace(/\n/g, '<br>') + (x.exist && cfg.exist === 'skip' ? ' <i>(มีข้อความเดิม → ข้าม)</i>' : '') : '<span style="color:' + finBadge[x.st][1] + '">' + finBadge[x.st][0] + ' → ไม่ใส่</span>') + '</td></tr>').join('') || '<tr><td colspan="5">ไม่พบแถวที่มีผลต่าง — เช็กคอลัมน์รหัส/ผลต่าง/แถวเริ่มต้น</td></tr>') + '</tbody></table></div>' +
+      '<p class="hint">ผลต่างในตาราง: แสดงตามไฟล์การเงิน (บวก = เกิน ลบ = ขาด)</p>' +
       '<div class="fin-btns"><button type="button" class="btn sec" data-fa="close">ยกเลิก</button><button type="button" class="btn" data-fa="dl">⬇ ดาวน์โหลดไฟล์ที่ใส่สาเหตุแล้ว</button></div>'
   }
   async function finSheet(F, name) {
@@ -1182,7 +1226,7 @@ window.APP_CONFIG = {
     const g = finGuess(F.sh.rows, F.sh.maxRow), sv = ls.get(finLS + '_' + SESSION.branchId, {}), pick = (a, b, d) => a || sv[b] || d
     const hdrT = (c) => (c ? String((F.sh.rows[g.hdr] || {})[c] || '').trim() : '')
     F.hdr = { code: g.code, diff: g.diff, why: g.why, codeT: hdrT(g.code), diffT: hdrT(g.diff), whyT: hdrT(g.why) }
-    F.cfg = Object.assign({ sheet: sh.name, startRow: g.hdr ? g.hdr + 1 : sv.startRow || 2, codeCol: pick(g.code, 'codeCol', 1), diffCol: pick(g.diff, 'diffCol', 11), whyCol: pick(g.why, 'whyCol', 12), conv: sv.conv || 'sc', exist: sv.exist || 'skip', force: false }, {})
+    F.cfg = Object.assign({ sheet: sh.name, startRow: g.hdr ? g.hdr + 1 : sv.startRow || 2, codeCol: pick(g.code, 'codeCol', 1), diffCol: pick(g.diff, 'diffCol', 11), whyCol: pick(g.why, 'whyCol', 12), conv: sv.conv || 'sc', exist: sv.exist || 'skip', force: false, from: '', to: '', cut: sv.cut == null ? '10:00' : sv.cut }, {})
     // เดาทิศของผลต่างจากการเทียบกับแอป
     const t = { sc: 0, cs: 0 }, rd = {}; F.S.C.rows.filter((r) => r.date === F.day && r.diff != null).forEach((r) => { rd[r.sku] = r.diff })
     for (let r = F.cfg.startRow; r <= F.sh.maxRow; r++) { const o = F.sh.rows[r] || {}, c = String(o[F.cfg.codeCol] || '').trim().toUpperCase(), k = Number(String(o[F.cfg.diffCol] == null ? '' : o[F.cfg.diffCol]).replace(/,/g, '')); if (c && rd[c] != null && Math.abs(rd[c]) > 0.0005 && !isNaN(k)) { if (Math.abs(rd[c] - k) < 0.005) t.cs++; if (Math.abs(rd[c] + k) < 0.005) t.sc++ } }
@@ -1216,7 +1260,7 @@ window.APP_CONFIG = {
     else if (k === 'codeCol' || k === 'diffCol' || k === 'whyCol') { const n = colN(v); if (n) c[k] = n }
     else if (k === 'force') c.force = !!v
     else c[k] = v
-    ls.set(finLS + '_' + SESSION.branchId, { startRow: c.startRow, codeCol: c.codeCol, diffCol: c.diffCol, whyCol: c.whyCol, conv: c.conv, exist: c.exist })
+    ls.set(finLS + '_' + SESSION.branchId, { startRow: c.startRow, codeCol: c.codeCol, diffCol: c.diffCol, whyCol: c.whyCol, conv: c.conv, exist: c.exist, cut: c.cut })
     finRun(F); finView(F)
   }
   async function finDownload() {
