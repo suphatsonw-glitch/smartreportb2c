@@ -1083,20 +1083,18 @@ window.APP_CONFIG = {
       if (over) lines.push('(ค้างรวม ' + q(raw) + ' แต่ผลนับต่างจริง ' + q(a) + ')')
       if (st === 'part') lines.push('อธิบายได้ ' + q(Math.abs(exp)) + ' ส่วนที่เหลืออีก ' + q(Math.abs(rem)) + ' ยังไม่ทราบสาเหตุ')
     }
-    let n = 0; for (let i = pall.length - 1; i >= 0 && Math.sign(pall[i].diff) === Math.sign(diff); i--) n++
     let when = ''
     if (cs) {
       const fine = cs.before && Math.abs(cs.bd || 0) < 0.0005
-      when = cs.today ? (fine ? 'วันที่ ' + sdTH(cs.before) + '–' + sdTH(day) + ' เริ่มนับ' + vb + ' ' + q(a) + ' (นับ ' + sdTH(cs.before) + ' ยังตรง เพิ่งพบวันนี้)' : 'วันที่ ' + sdTH(day) + ' นับ' + vb + ' ' + q(a) + ' (เพิ่งพบวันนี้)')
-        : !cs.before ? 'ตั้งแต่วันที่ ' + sdTH(cs.first) + ' (นับครั้งแรกที่มีข้อมูล) นับ' + vb + ' ' + q(a) + ' มาตลอด ' + (n + 1) + ' ครั้งนับ'
-        : fine ? 'วันที่ ' + sdTH(cs.before) + '–' + sdTH(cs.first) + ' เริ่มนับ' + vb + ' (นับ ' + sdTH(cs.before) + ' ยังตรง) ตอนนี้' + vb + ' ' + q(a) + ' ต่อเนื่อง ' + (n + 1) + ' ครั้งนับ'
-        : 'ตั้งแต่วันที่ ' + sdTH(cs.first) + ' เริ่มนับ' + vb + ' (ก่อนหน้านั้นนับ' + ov + ') ตอนนี้' + vb + ' ' + q(a) + ' ต่อเนื่อง ' + (n + 1) + ' ครั้งนับ'
+      when = cs.today ? 'วันที่ ' + sdTH(day) + ' พบ' + vb + ' ' + q(a) + (fine ? ' (วันที่ ' + sdTH(cs.before) + ' นับยังตรง)' : '')
+        : !cs.before ? 'ตั้งแต่วันที่ ' + sdTH(cs.first) + ' ' + vb + ' ' + q(a) + ' (เป็นวันแรกที่มีข้อมูลนับ)'
+        : 'ตั้งแต่วันที่ ' + sdTH(cs.first) + ' ' + vb + ' ' + q(a) + (fine ? ' (วันที่ ' + sdTH(cs.before) + ' นับยังตรง)' : ' (ก่อนหน้านั้น' + ov + ')')
     }
     if (!causes.length) lines.push(when || 'วันที่ ' + sdTH(day) + ' นับ' + vb + ' ' + q(a) + ' (ไม่ทราบวันที่เริ่มผิด)')
     else if (st !== 'ok' && when) lines.push('ส่วนที่เหลือ: ' + when)
     const last = pall.slice(-9).map((p) => Math.sign(r3(p.diff))).concat([Math.sign(diff)])
     let flips = 0; for (let i = 1; i < last.length; i++) if (last[i] !== last[i - 1]) flips++
-    if (st !== 'ok' && flips >= 3) lines.push('ผลนับขึ้นลงไม่คงที่ (บางครั้งขาด บางครั้งเกิน) อาจนับพลาดหรือของวางหลายจุด')
+    if (st !== 'ok' && flips >= 3) lines.push('ผลนับไม่คงที่ บางครั้งขาดบางครั้งเกิน อาจนับพลาด')
     const tr = sumD(d.TR, addD(day, -1), addD(day, 1))
     if (diff < 0 && tr > 0 && !causes.length) lines.push('หมายเหตุ: วันนับ (' + sdTH(day) + ') คลังโอนของมา ' + q(tr) + ' ตรวจว่ารวมในยอดระบบแล้วหรือยัง/ของมาครบตอนนับไหม')
     return { text: lines.join('\n'), kind: kind, since: cs ? cs.first : '', cs: cs }
@@ -1144,7 +1142,7 @@ window.APP_CONFIG = {
     res.forEach((x) => {
       if (!x.text || x.kind !== 'cnt' || !x.since || x.use == null) return
       const p = res.find((y) => y !== x && y.text && y.kind === 'cnt' && y.since === x.since && y.use != null && Math.abs(y.use + x.use) < 0.0005 && y.code.slice(0, 5) === x.code.slice(0, 5))
-      if (p) x.text = 'วันที่ ' + sdTH(x.since) + ' เริ่ม' + (x.use < 0 ? 'นับขาด ' : 'นับเกิน ') + fmt(Math.abs(x.use)) + ' ชิ้น ตรงข้ามกับ ' + p.code + ' ที่' + (p.use < 0 ? 'ขาด ' : 'เกิน ') + fmt(Math.abs(p.use)) + ' ชิ้นพอดี อาจวางสลับกัน'
+      if (p) x.text = 'ตั้งแต่วันที่ ' + sdTH(x.since) + (x.use < 0 ? ' ขาด ' : ' เกิน ') + fmt(Math.abs(x.use)) + ' ชิ้น ตรงข้ามกับ ' + p.code + ' ที่' + (p.use < 0 ? 'ขาด ' : 'เกิน ') + fmt(Math.abs(p.use)) + ' ชิ้นพอดี อาจวางสลับกัน'
     })
     F.res = res
     return res
