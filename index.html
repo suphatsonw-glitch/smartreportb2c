@@ -1053,8 +1053,8 @@ window.APP_CONFIG = {
   // วิเคราะห์ 1 รหัส → { text, since, ... }  (diff = นับจริง − ระบบ ตามแอป)
   function finReason(S, sku, diff, row, day, conv, W) {
     const endEx = addD(W.to, 1), base0 = W.from ? addD(W.from, -1) : S.firstDay, base = S.recFirst && addD(S.recFirst, -1) > base0 ? addD(S.recFirst, -1) : base0
-    // diff = นับจริง − ระบบ (ตามแอป) · ในไฟล์การเงิน บวก = เกิน ลบ = ขาด (ตามคอลัมน์ผลต่างของไฟล์)
-    const a = Math.abs(diff), q = (n) => fmt(n) + ' ชิ้น', isOver = conv === 'cs' ? diff > 0 : diff < 0
+    // diff = นับจริง − ระบบ (ตามแอป) · เกิน = นับจริงมากกว่าระบบ (diff > 0) · ขาด = นับจริงน้อยกว่าระบบ (diff < 0) ไม่ขึ้นกับทิศของไฟล์
+    const a = Math.abs(diff), q = (n) => fmt(n) + ' ชิ้น', isOver = diff > 0
     const isSysOver = diff < 0, vb = isOver ? 'เกิน' : 'ขาด', ov = isOver ? 'ขาด' : 'เกิน'
     const pall = S.allCnt.filter((p) => p.sku === sku && p.date < day && p.diff != null).sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0))
     if (row && row.sys == null) return { text: 'วันที่ ' + sdTH(day) + ' รหัสนี้ไม่มียอดในระบบ SAP ของสาขา แต่มีของจริง ' + q(row.counted || a) + ' (ยังไม่ได้โอนของเข้า หรือรหัสในระบบไม่ตรงกับของจริง)', kind: 'nosap' }
@@ -1236,7 +1236,7 @@ const cs = pall.length ? cntSince(pall, diff, day) : null
       res.push(item)
     }
     // จับคู่รหัสที่ผลต่างตรงข้ามกัน เริ่มพร้อมกัน → อาจจะมีการ Transfer ผิดรหัสกัน (ระบุเลขที่ Transfer ของทั้งสองรหัสในช่วงนั้น)
-    const lab = (u) => (cfg.conv === 'cs' ? u > 0 : u < 0)
+    const lab = (u) => u > 0
     res.forEach((x) => {
       if (!x.text || x.kind !== 'cnt' || !x.since || x.use == null) return
       const p = res.find((y) => y !== x && y.text && y.kind === 'cnt' && y.since === x.since && y.use != null && Math.abs(y.use + x.use) < 0.0005 && y.code.slice(0, 5) === x.code.slice(0, 5))
@@ -1268,7 +1268,7 @@ const cs = pall.length ? cntSince(pall, diff, day) : null
       L('', 'ชีตที่ใช้', sel('sheet', sheetOpts, cfg.sheet)) + L('', 'ข้อมูลเริ่มที่แถว', inp('startRow', cfg.startRow)) +
       L('', 'คอลัมน์รหัสสินค้า' + (F.hdr.code ? ' <em>(หัว: ' + esc(F.hdr.codeT) + ')</em>' : ''), inp('codeCol', colL(cfg.codeCol))) +
       L('', 'คอลัมน์ผลต่าง' + (F.hdr.diff ? ' <em>(หัว: ' + esc(F.hdr.diffT) + ')</em>' : ''), inp('diffCol', colL(cfg.diffCol))) +
-      L('', 'ผลต่างในไฟล์คือ', sel('conv', [['sc', 'ระบบ − นับจริง (บวก = เกิน ลบ = ขาด)'], ['cs', 'นับจริง − ระบบ (บวก = เกิน ลบ = ขาด)']], cfg.conv)) +
+      L('', 'ผลต่างในไฟล์คือ', sel('conv', [['sc', 'ระบบ − นับจริง (บวก = ขาด ลบ = เกิน)'], ['cs', 'นับจริง − ระบบ (บวก = เกิน ลบ = ขาด)']], cfg.conv)) +
       L('', 'คอลัมน์ที่จะใส่สาเหตุ' + (F.hdr.why ? ' <em>(หัว: ' + esc(F.hdr.whyT) + ')</em>' : ''), inp('whyCol', colL(cfg.whyCol))) +
       L('', 'ถ้าช่องสาเหตุมีข้อความอยู่แล้ว', sel('exist', [['skip', 'ข้ามแถวนั้น'], ['over', 'เขียนทับ'], ['add', 'ต่อท้าย']], cfg.exist)) +
       L('', 'เทียบกับผลนับวันที่', sel('day', dayOpts, F.day)) + '</div>' +
@@ -1283,7 +1283,7 @@ const cs = pall.length ? cntSince(pall, diff, day) : null
       '<div class="fin-h"><b>ตัวอย่างผลที่จะใส่</b><small>ยังไม่แก้ไฟล์จนกว่าจะกดดาวน์โหลด</small></div>' +
       '<div class="fin-tw"><table><thead><tr><th>แถว</th><th>รหัส</th><th>ไฟล์</th><th>แอป</th><th>สาเหตุที่จะใส่</th></tr></thead><tbody>' +
       (res.filter((x) => x.st !== 'zero' && x.st !== 'skip').map((x) => '<tr' + (x.st === 'ok' ? '' : ' class="w"') + '><td>' + x.row + '</td><td>' + esc(x.code) + '</td><td>' + (x.fileDiff == null ? '' : sg(cfg.conv === 'sc' ? -x.fileDiff : x.fileDiff)) + '</td><td style="color:' + finBadge[x.st][1] + '">' + (x.st === 'ok' ? 'ตรง' : x.appDiff == null ? '-' : sg(cfg.conv === 'sc' ? -x.appDiff : x.appDiff)) + '</td><td>' + (x.text ? esc(x.text).replace(/\n/g, '<br>') + (x.exist && cfg.exist === 'skip' ? ' <i>(มีข้อความเดิม → ข้าม)</i>' : '') : '<span style="color:' + finBadge[x.st][1] + '">' + finBadge[x.st][0] + ' → ไม่ใส่</span>') + '</td></tr>').join('') || '<tr><td colspan="5">ไม่พบแถวที่มีผลต่าง — เช็กคอลัมน์รหัส/ผลต่าง/แถวเริ่มต้น</td></tr>') + '</tbody></table></div>' +
-      '<p class="hint">ผลต่างในตาราง: แสดงตามไฟล์การเงิน (บวก = เกิน ลบ = ขาด)</p>' +
+      '<p class="hint">ผลต่างในตาราง: แสดงตามไฟล์การเงิน (' + (cfg.conv === 'sc' ? 'บวก = ขาด ลบ = เกิน' : 'บวก = เกิน ลบ = ขาด') + ')</p>' +
       '<div class="fin-btns"><button type="button" class="btn sec" data-fa="close">ยกเลิก</button><button type="button" class="btn" data-fa="dl">⬇ ดาวน์โหลดไฟล์ที่ใส่สาเหตุแล้ว</button></div>'
   }
   async function finSheet(F, name) {
